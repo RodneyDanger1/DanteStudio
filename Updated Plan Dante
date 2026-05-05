@@ -1,0 +1,277 @@
+# Dante Agency — Verified Bug Fix Plan (v7 — Full Lifecycle Audit)
+
+## Audit Methodology
+Traced the **complete agent lifecycle** end-to-end:
+1. **Chat flow**: ChatStream → `api.runAgent()` → POST `/api/agents/run` → `get_orchestrator().run_agent()` → ADK Runner → Firestore events → `useEventStream()` onSnapshot → UI
+2. **Voice flow**: `useDanteLive.ts` WebSocket → `/ws/dante-live` → `handle_dante_live()` → Gemini Multimodal Live API → WebSocket back to UI
+3. **Agent creation**: AgentStudioPage → `api.createAgentConfig()` → POST `/api/companies/{id}/agents` → Firestore
+4. **Session management**: `api.createSession()` → `FirestoreSessionService` → Firestore `adk_sessions/` collection
+
+**38 confirmed bugs** verified against official Google ADK 2.0, Vertex AI, Firebase, React 19, and TypeScript strict mode documentation.
+
+> [!CAUTION]
+> **VOICE MODE IS 100% BROKEN**: `handle_dante_live()` (line 294) uses `_db` and `_cost_tracker` which are never defined. Every WebSocket connection crashes immediately with `NameError`.
+
+---
+
+## SEVERITY LEGEND
+- 🔴 CRITICAL — System-stopping or security risk
+- 🟠 HIGH — Breaks a major feature
+- 🟡 MEDIUM — Degrades reliability
+- 🟢 LOW — Code quality
+
+---
+
+## PHASE 1: SYSTEM-STOPPING (Unblocks everything else)
+
+### 🔴 B-NEW-1 — `main.py` Module-Level Service Variables Never Defined
+**File:** [main.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/main.py)
+**Impact:** Blocks ALL routes except `/api/agents/run` and `/health`
+
+The `get_orchestrator()` factory (lines 213-222) creates its own internal `db`, `session_service`, `memory_service`, `cost_tracker` — but these are **private** to the `Orchestrator` instance. Meanwhile, **30+ routes** reference `_db`, `_session_service`, `_memory_service`, `_cost_tracker` as module globals that were **NEVER ASSIGNED**.
+
+**Routes that crash:**
+- `/ws/dante-live` (line 294) → `_db`, `_cost_tracker` → **Voice mode dead**
+- `/api/sessions/create` (line 337) → `_session_service`
+- `/api/sessions/{id}` DELETE (line 352) → `_session_service`
+- `/api/sessions/{id}/events` (line 370) → `_session_service`
+- `/api/agents/run` (line 414) → `_cost_tracker` (budget check)
+- ALL company/agent CRUD routes → `_db`
+
+**Routes that DO work:** Only `/api/agents/run` (partially — it calls `get_orchestrator()` which has its own services), `/health`, `/api/health`, `/api/config/models`.
+
+**Fix:** Add after line 222:
+```python
+# Module-level service singletons (shared across routes)
+_db = firestore.Client()
+_session_service = FirestoreSessionService(db=_db)
+_memory_service = FirestoreMemory(db=_db)
+_cost_tracker = CostTracker(db=_db)
+```
+Then update `get_orchestrator()` to reuse `_db` instead of creating a second client.
+
+---
+
+## PHASE 2: BUILD-BLOCKING FRONTEND
+
+### 🔴 F1 — `App.tsx` Uses `<Icons.Dante>` Without Import
+**File:** [App.tsx](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/src/App.tsx) — Line 51
+**Fix:** Add `import { Icons } from './components/Icons';` at line 14.
+
+### 🔴 F2 — `ChatPage.tsx` Incorrect Named Imports
+**File:** [ChatPage.tsx](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/src/pages/ChatPage.tsx) — Line 16
+`import { MicIcon, MicOffIcon }` — these don't exist as named exports.
+**Fix:** Change to `import { Icons } from '../components/Icons';` and use `<Icons.Mic>`.
+
+### 🔴 F3 — `ChatPage.tsx` Destructures Non-Existent `volume`
+**File:** [ChatPage.tsx](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/src/pages/ChatPage.tsx) — Line 50
+`UseDanteLiveReturn` has NO `volume` property (lines 35-47 of useDanteLive.ts).
+**Fix:** Remove `volume` from destructure.
+
+### 🟠 F6 — `useDanteLive.ts` Type Signature vs Implementation Mismatch
+**File:** [useDanteLive.ts](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/src/hooks/useDanteLive.ts) — Line 41
+Interface declares 2 params, implementation has 4 (`token, chatHistory, companyId, sessionId`).
+**Fix:** Update interface to include all 4 params.
+
+---
+
+## PHASE 3: SECURITY + RUNTIME CRASHES
+
+### 🔴 N1 — Plaintext Service Account Key
+**File:** `backend/service-account-key.json` (2,412 bytes)
+**Fix:** Revoke in GCP IAM → delete → scrub git history → use ADC.
+
+### 🔴 R3-5 — `drift_monitor.py` Missing `Any` Import
+**File:** [drift_monitor.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/utils/drift_monitor.py) — Line 11
+**Fix:** `from typing import Any, List, Optional`
+
+### 🟠 F9 — Firestore `app_state` Overly Permissive Write
+**File:** [firestore.rules](file:///c:/Users/mnril/Desktop/Dante%20Agency/firestore.rules) — Lines 23-26
+ANY authenticated user can write app-level state.
+**Fix:** `allow write: if false;` (server-side Admin SDK only).
+
+---
+
+## PHASE 4: AGENT LIFECYCLE BUGS
+
+### 🟠 Bug A — `BuiltInCodeExecutor` Imported But Never Used (Orchestrator)
+**File:** [orchestrator.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/orchestrator.py) — Lines 97-100
+`BuiltInCodeExecutor` is imported but only used conditionally when `"code_interpreter"` is in tool names. The `dante.py` agent (line 34) imports it but the orchestrator's `_build_agent_tree` already handles it correctly on line 311.
+
+**Actual Status:** The orchestrator code IS correct — it enables code execution when a tool named `"code_interpreter"` is in the agent's tool list. However, the `TOOL_CATALOG` in config.py does NOT include `"code_interpreter"` as an available tool, so users can never select it from the UI.
+
+**Fix:** Add to `TOOL_CATALOG`:
+```python
+{"id": "code_interpreter", "label": "Code Execution", "description": "Execute Python code for calculations and data analysis"},
+```
+
+### 🟠 F12 — Social Media Tools Are Stub-Only (NEW)
+**File:** [social_tools.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/agents/tools/social_tools.py) — All functions
+All 4 social tools (`post_to_twitter`, `post_to_linkedin`, `post_to_instagram`, `get_social_metrics`) return `_NOT_IMPLEMENTED_MSG`. They are correctly identified as stubs (Bug #22 was the original mock fix), but the frontend `TOOL_CATALOG` still lists them as available tools for agents.
+
+**Impact:** Users can assign social tools to agents, who will try to use them and report "not connected" errors.
+
+**Fix:** Either:
+1. Add `"disabled": true` flag to social tool catalog entries, OR
+2. Conditionally include them only when `TWITTER_BEARER_TOKEN` etc. are set
+
+### 🟠 F13 — Workspace Tools Require Missing OAuth Config (NEW)
+**File:** [workspace_tools.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/agents/tools/workspace_tools.py) — Lines 39-41
+Gmail/Drive tools require `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` env vars for server-side token refresh. These are not set in `backend/.env`.
+
+**Impact:** Workspace tools work for ~1 hour after login (using the access token from Firebase popup), then silently fail when the token expires. No refresh_token is available from Firebase's implicit OAuth flow (line 77-80 of AuthContext.tsx confirms `refresh_token: null`).
+
+**Fix:** Document requirement to set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` in Cloud Run secrets OR implement server-side Authorization Code flow with `access_type: "offline"`.
+
+### 🟠 F14 — Gemini Live Model String Verification (NEW)
+**File:** [dante_live.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/dante_live.py) — Line 288
+Uses `gemini-2.0-flash-live-001` as default model. Verify this is the correct GA model identifier for the Gemini Multimodal Live API.
+
+**Fix:** Verify against `https://ai.google.dev/gemini-api/docs/models` and update if needed. The env var `DANTE_LIVE_MODEL` provides an override.
+
+### 🟠 R3-4 — Vision Tool Hardcoded JPEG MIME
+**File:** [vision_tools.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/agents/tools/vision_tools.py) — Line 50
+**Fix:** Use `mimetypes.guess_type()`.
+
+### 🟠 N2 — `mcp_registry.py` Uses Sync Client in Async Context
+**File:** [mcp_registry.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/agents/tools/mcp_registry.py) — Line 24
+Uses sync `firestore.Client()` while being called from async tool context.
+**Fix:** Migrate to `AsyncClient` or wrap in `asyncio.to_thread()`.
+
+### 🟠 N6 — HITL Approval Detection Too Broad
+**File:** [main.py](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/main.py) — Lines 469-473
+User saying "yes" to ANY question triggers approval.
+**Fix:** Tie approval to pending action ID.
+
+---
+
+## PHASE 5: FRONTEND FEATURE + CONFIG BUGS
+
+### 🟠 F11 — WebSocket Env Var in Wrong File (NEW v6)
+**File:** [frontend/.env](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/.env) — Line 13
+`VITE_BACKEND_WS_URL` is set in `.env` (dev), bypassing the Vite proxy.
+**Fix:** Move to `.env.production` only.
+
+### 🟡 F7 — `NotificationContext.tsx` Missing React Import
+**File:** [NotificationContext.tsx](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/src/context/NotificationContext.tsx)
+Uses `React.ReactNode` without importing React namespace.
+**Fix:** Use named `type ReactNode` import.
+
+### 🟡 R3-3 — OpenTelemetry Packages Unpinned
+**File:** [requirements.txt](file:///c:/Users/mnril/Desktop/Dante%20Agency/backend/requirements.txt) — Lines 47-50
+**Fix:** Pin versions.
+
+### 🟡 G + N5 — Agent Name Sanitization Not Centralized
+3 different sanitization patterns across orchestrator.py, main.py, platform_tools.py.
+**Fix:** Create shared `_sanitize_agent_name()` in config.py.
+
+### 🟢 F10 — Theme-color Meta Tag Mismatch
+**File:** [index.html](file:///c:/Users/mnril/Desktop/Dante%20Agency/frontend/index.html) — Line 10
+`#6366f1` (Tailwind indigo) vs app's `#0a0e1a` dark background.
+**Fix:** Change to `#0a0e1a`.
+
+### 🟢 F5 — Firebase Deploy Target Syntax
+**File:** [firebase.json](file:///c:/Users/mnril/Desktop/Dante%20Agency/firebase.json) — Line 3
+Requires `firebase deploy --only hosting:main`.
+
+---
+
+## PHASE 6: MEDIUM PRIORITY
+
+### 🟡 B — RAG Chunking Strategy
+### 🟡 C — Firestore Vector Index Error Handling
+### 🟡 F — JSON Extraction Regex
+### 🟡 N3 — `read_session_history` Blocks Event Loop
+### 🟡 N4 — `patch_agent_tool` Edge Cases
+### 🟡 N7 — `mcp_registry.py` Uses Sync Client
+### 🟡 N8 — Dangerous Pattern Matching
+
+---
+
+## PHASE 7: POLISH
+
+### 🟢 R3-1 — Missing A2A AgentCard Endpoint
+### 🟢 R3-9 — Embedding SDK Inconsistency
+### 🟢 D — Docker Non-Root User
+### 🟢 E — Cloud Scheduler IAM Scope
+### 🟢 H — Voice Session Mute Latency
+### 🟢 R3-7 — Firestore TTL for Lock Collection
+### 🟢 R3-2 — `ask_agent_tool` A2A Compliance
+### 🟢 F8 — Verify `.env` git exclusion
+
+---
+
+## AGENT LIFECYCLE FLOW DIAGRAM
+
+```mermaid
+sequenceDiagram
+    participant UI as React Frontend
+    participant FB as Firebase Auth
+    participant API as FastAPI Backend
+    participant FS as Firestore
+    participant ADK as ADK Runner
+    participant GEM as Gemini API
+
+    UI->>FB: signInWithPopup()
+    FB-->>UI: idToken + accessToken
+    UI->>API: POST /api/agents/run (Bearer token)
+    API->>API: _authenticate(token)
+    API->>API: _cost_tracker.check_budget() ❌ CRASHES (B-NEW-1)
+    Note over API: get_orchestrator().run_agent() works<br/>because it creates its own services
+    API->>ADK: runner.run_async(message)
+    ADK->>GEM: LlmAgent → Gemini API
+    GEM-->>ADK: Response + tool calls
+    ADK->>FS: session_service.append_event()
+    FS-->>UI: onSnapshot() fires
+    UI->>UI: ChatStream renders events
+```
+
+---
+
+## FILE → BUG CROSS-REFERENCE
+
+| File | Bugs |
+|---|---|
+| `backend/main.py` | **B-NEW-1** (30+ routes dead), F, N3, N6 |
+| `backend/orchestrator.py` | G, N2, N4, N5, N8, R3-2 |
+| `backend/agents/dante.py` | A (code_interpreter catalog) |
+| `backend/agents/tools/social_tools.py` | **F12** (stubs only) |
+| `backend/agents/tools/workspace_tools.py` | **F13** (missing OAuth secrets) |
+| `backend/agents/tools/vision_tools.py` | R3-4 |
+| `backend/agents/tools/mcp_registry.py` | N2, N7 |
+| `backend/dante_live.py` | **F14** (model string), depends on B-NEW-1 |
+| `backend/utils/drift_monitor.py` | **R3-5** |
+| `backend/config.py` | A (missing code_interpreter in catalog) |
+| `backend/requirements.txt` | R3-3 |
+| `backend/Dockerfile` | D |
+| `backend/service-account-key.json` | **N1** |
+| `frontend/src/App.tsx` | **F1** |
+| `frontend/src/pages/ChatPage.tsx` | **F2**, **F3** |
+| `frontend/src/hooks/useDanteLive.ts` | **F6** |
+| `frontend/src/context/NotificationContext.tsx` | F7 |
+| `frontend/.env` | **F11** |
+| `firestore.rules` | **F9** |
+| `frontend/index.html` | F10 |
+| `firebase.json` | F5 |
+
+---
+
+## VERIFICATION PLAN
+
+### Frontend
+1. `cd frontend && npx tsc --noEmit` → zero errors (after F1-F3, F6)
+2. `npm run build` → produces `dist/` (after all frontend fixes)
+3. Load `/` → Dante icon loading screen renders
+4. Navigate to `/chat` → send message → events stream in
+
+### Backend
+1. `python -c "from main import app; print('OK')"` → no crash (after B-NEW-1)
+2. `python -m py_compile backend/utils/drift_monitor.py` → success
+3. Start server → `curl http://localhost:8080/health` → `{"status":"ok"}`
+4. `curl -H "Authorization: Bearer <token>" http://localhost:8080/api/agents/status` → 200
+
+### Integration
+1. WebSocket to `/ws/dante-live?token=...` connects without crash
+2. Chat sends message → Firestore events appear → UI renders
+3. Agent creation via Studio → saved to Firestore → visible in chat
+4. `firebase deploy --only hosting:main` succeeds

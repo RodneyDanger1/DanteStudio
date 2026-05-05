@@ -1,0 +1,16 @@
+{
+  "name": "Dante Swarm Agency",
+  "short_name": "Dante",
+  "description": "Advanced Agentic Swarm Manager built with Google ADK 2.0.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#6366f1",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

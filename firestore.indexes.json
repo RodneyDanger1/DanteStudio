@@ -1,0 +1,61 @@
+{
+  "indexes": [
+    {
+      "__comment__": "Item 3 Fix: onSnapshot event streaming — useFirestoreStream orders events by timestamp ASC. Without this index, Firestore returns an error on any session with >300 events. This is a COLLECTION_GROUP index because events live in subcollections across all sessions.",
+      "collectionGroup": "events",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "timestamp", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "__comment__": "Item 3 Fix: events DESC variant — used in get_session() when config.num_recent_events is set (loads N most recent events, then reverses). Required for sessions with large event histories.",
+      "collectionGroup": "events",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "timestamp", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "__comment__": "Existing: list_sessions() queries sessions by userId ordered by updatedAt DESC.",
+      "collectionGroup": "sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "__comment__": "Session tags: allows future tag-based filtering via .where('tags', 'array-contains', tag).orderBy('updatedAt', 'desc')",
+      "collectionGroup": "sessions",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "tags", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "updatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "__comment__": "Memory facts fallback scan: search_company_memory_tool orders by source_date DESC when vector search is unavailable.",
+      "collectionGroup": "facts",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "source_date", "order": "DESCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": [
+    {
+      "__comment__": "Item 3 Fix: Disable automatic indexing on the embedding field in platform_knowledge. Firestore auto-indexes every field by default, which causes a 'too many indexed fields' error for vector arrays (768-1536 floats). Must be exempted.",
+      "collectionGroup": "platform_knowledge",
+      "fieldPath": "embedding",
+      "indexes": []
+    },
+    {
+      "__comment__": "Same exemption for memory facts — embedding vectors must not be auto-indexed.",
+      "collectionGroup": "facts",
+      "fieldPath": "embedding",
+      "indexes": []
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+# ============================================================
+# ADK Virtual Company Manager — Python Dependencies
+# ============================================================
+# GROUND ZERO: Pin exact versions. Never use >=.
+# Issue #17: ADK is Beta — breaking changes are expected.
+# Issue #57: ADK uses Pydantic v2. No v1 deps allowed.
+# Issue #58: Let pip resolver handle google-genai version.
+# ============================================================
+
+# --- Core ADK Framework ---
+google-adk>=1.30,<2.0
+
+# --- Web Framework ---
+fastapi>=0.135,<1.0
+uvicorn[standard]>=0.30,<1.0
+
+# --- Firebase / GCP ---
+firebase-admin>=6.5,<7.0
+google-cloud-firestore>=2.16,<3.0
+google-cloud-storage>=2.16,<3.0
+
+# --- Logging ---
+structlog>=24.1,<25.0
+
+# --- Retry Logic (Issue #122) ---
+tenacity>=8.2,<10.0
+
+# --- Vertex AI Embeddings (Issue #132) ---
+google-cloud-aiplatform>=1.60,<2.0
+
+# --- ASGI SSE (only for /health streaming, not primary comms) ---
+sse-starlette>=2.0,<3.0
+
+# --- Security ---
+python-dotenv>=1.0,<2.0
+
+# --- Browser automation (Phase 4) ---
+playwright>=1.44,<2.0
+
+# --- Dante Tool Dependencies ---
+numpy>=1.26,<3.0
+httpx>=0.27,<1.0
+beautifulsoup4>=4.12,<5.0
+google-api-python-client>=2.0,<3.0
+google-auth>=2.0,<3.0
+
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-instrumentation-fastapi
+opentelemetry-exporter-gcp-trace

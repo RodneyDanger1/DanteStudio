@@ -1,0 +1,15 @@
+{
+  "projects": {
+    "default": "personal-agency-official"
+  },
+  "targets": {
+    "personal-agency-official": {
+      "hosting": {
+        "main": [
+          "personal-agency-official"
+        ]
+      }
+    }
+  },
+  "etags": {}
+}
